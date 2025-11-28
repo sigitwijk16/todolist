@@ -11,26 +11,6 @@ const DOM = {
   searchField: document.getElementById("search"),
 };
 
-let todos = [];
-let currentFilter = "all";
-let searchFilter = "";
-let activeSubtaskForm = null;
-let activeEditRow = null;
-
-const createEl = (tag, className = "", attrs = {}) => {
-  const el = document.createElement(tag);
-  if (className) el.className = className;
-  Object.entries(attrs).forEach(([key, value]) => (el[key] = value));
-  return el;
-};
-
-const createButton = (className, innerHTML, onClick) => {
-  const btn = createEl("button", className);
-  btn.innerHTML = innerHTML;
-  btn.onclick = onClick;
-  return btn;
-};
-
 const ICONS = {
   add: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>`,
   edit: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="m16.862 4.487 1.687-1.688a1.875 1.875 0 1 1 2.652 2.652L10.582 16.07a4.5 4.5 0 0 1-1.897 1.13L6 18l.8-2.685a4.5 4.5 0 0 1 1.13-1.897l8.932-8.931Zm0 0L19.5 7.125M18 14v4.75A2.25 2.25 0 0 1 15.75 21H5.25A2.25 2.25 0 0 1 3 18.75V8.25A2.25 2.25 0 0 1 5.25 6H10" /></svg>`,
@@ -39,15 +19,38 @@ const ICONS = {
   delete: `<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" class="w-4 h-4"><path stroke-linecap="round" stroke-linejoin="round" d="m14.74 9-.346 9m-4.788 0L9.26 9m9.968-3.21c.342.052.682.107 1.022.166m-1.022-.165L18.16 19.673a2.25 2.25 0 0 1-2.244 2.077H8.084a2.25 2.25 0 0 1-2.244-2.077L4.772 5.79m14.456 0a48.108 48.108 0 0 0-3.478-.397m-12 .562c.34-.059.68-.114 1.022-.165m0 0a48.11 48.11 0 0 1 3.478-.397m7.5 0v-.916c0-1.18-.91-2.164-2.09-2.201a51.964 51.964 0 0 0-3.32 0c-1.18.037-2.09 1.022-2.09 2.201v.916m7.5 0a48.667 48.667 0 0 0-7.5 0" /></svg>`,
 };
 
-const saveTodos = () => {
-  localStorage.setItem("todos", JSON.stringify(todos));
-  updateLog();
+const CLASSES = {
+  badge: {
+    Pending:
+      "px-3 py-2 rounded-xl text-white font-normal text-sm bg-yellow-500",
+    Completed:
+      "px-3 py-2 rounded-xl text-white font-normal text-sm bg-green-500",
+  },
+  completeBtn: {
+    Pending: "bg-green-500 hover:bg-green-600 text-white p-2 rounded-lg",
+    Completed: "bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg",
+  },
 };
 
-const loadTodos = () => {
-  const saved = localStorage.getItem("todos");
-  if (saved) {
-    todos = JSON.parse(saved).map((todo) => ({
+const state = {
+  todos: [],
+  currentFilter: "all",
+  searchFilter: "",
+  activeSubtaskForm: null,
+  activeEditRow: null,
+  rowCache: new Map(),
+};
+
+const storage = {
+  save() {
+    localStorage.setItem("todos", JSON.stringify(state.todos));
+  },
+
+  load() {
+    const saved = localStorage.getItem("todos");
+    if (!saved) return [];
+
+    return JSON.parse(saved).map((todo) => ({
       ...todo,
       dueDate: todo.dueDate ? new Date(todo.dueDate) : null,
       subtasks: (todo.subtasks || []).map((st) => ({
@@ -55,68 +58,133 @@ const loadTodos = () => {
         dueDate: st.dueDate ? new Date(st.dueDate) : null,
       })),
     }));
-  }
+  },
+
+  clear() {
+    localStorage.removeItem("todos");
+  },
 };
 
-const updateLog = () => {
+const createElement = (tag, className = "", attrs = {}) => {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  Object.entries(attrs).forEach(([key, value]) => {
+    if (key.startsWith("data-")) {
+      el.dataset[key.slice(5)] = value;
+    } else {
+      el[key] = value;
+    }
+  });
+  return el;
+};
+
+const createButton = (className, innerHTML, onClick) => {
+  const btn = createElement("button", className, { type: "button" });
+  btn.innerHTML = innerHTML;
+  if (onClick) btn.onclick = onClick;
+  return btn;
+};
+
+const filterTodos = () => {
+  let filtered = state.todos;
+
+  if (state.currentFilter !== "all") {
+    filtered = filtered.filter((t) => t.status === state.currentFilter);
+  }
+
+  if (state.searchFilter) {
+    const search = state.searchFilter.toLowerCase();
+    filtered = filtered.filter((t) => t.task.toLowerCase().includes(search));
+  }
+
+  return filtered;
+};
+
+const computeStats = (todos = state.todos) => {
   const totalSubtasks = todos.reduce(
     (sum, t) => sum + (t.subtasks?.length || 0),
     0
   );
-  const filtered =
-    currentFilter === "all"
-      ? todos
-      : todos.filter((t) => t.status === currentFilter);
-  const filteredSubtasks = filtered.reduce(
-    (sum, t) => sum + (t.subtasks?.length || 0),
-    0
-  );
+  return { totalTasks: todos.length, totalSubtasks };
+};
 
-  if (currentFilter === "all") {
-    DOM.log.textContent = `Total: ${todos.length} task${
-      todos.length !== 1 ? "s" : ""
-    } (${totalSubtasks} subtask${totalSubtasks !== 1 ? "s" : ""})`;
+const updateLog = () => {
+  const filtered = filterTodos();
+  const totalStats = computeStats();
+  const filteredStats = computeStats(filtered);
+
+  if (state.currentFilter === "all") {
+    DOM.log.textContent = `Total: ${totalStats.totalTasks} task${
+      totalStats.totalTasks !== 1 ? "s" : ""
+    } (${totalStats.totalSubtasks} subtask${
+      totalStats.totalSubtasks !== 1 ? "s" : ""
+    })`;
   } else {
     DOM.log.textContent = `Showing ${
       filtered.length
-    } ${currentFilter.toLowerCase()} task${
+    } ${state.currentFilter.toLowerCase()} task${
       filtered.length !== 1 ? "s" : ""
-    } of ${todos.length} total (${filteredSubtasks} subtask${
-      filteredSubtasks !== 1 ? "s" : ""
-    })`;
+    } of ${totalStats.totalTasks} total (${
+      filteredStats.totalSubtasks
+    } subtask${filteredStats.totalSubtasks !== 1 ? "s" : ""})`;
   }
 };
 
-const updateStatusBadge = (el, status) => {
-  el.textContent = status;
-  el.className = `px-3 py-2 rounded-xl text-white font-normal text-sm ${
-    status === "Pending" ? "bg-yellow-500" : "bg-green-500"
-  }`;
+const updateStatusBadge = (badge, status) => {
+  badge.textContent = status;
+  badge.className = CLASSES.badge[status];
 };
 
-const updateCompleteBtn = (btn, status) => {
-  btn.className =
-    (status === "Completed"
-      ? "bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg"
-      : "bg-green-500 hover:bg-green-600 text-white p-2 rounded-lg") +
-    " complete-btn";
+const updateCompleteButton = (btn, status) => {
+  btn.className = CLASSES.completeBtn[status];
   btn.innerHTML = status === "Completed" ? ICONS.close : ICONS.check;
 };
 
-const createActionButtons = (item, row, isSubtask = false) => {
-  const container = createEl("div", "flex gap-2");
+const createRowKey = (id, parentId = null) => {
+  return parentId ? `subtask-${parentId}-${id}` : `todo-${id}`;
+};
+
+const createTaskCell = (item, isSubtask) => {
+  const cell = createElement(
+    "td",
+    `px-4 py-2 truncate max-w-xs align-middle${isSubtask ? " pl-12" : ""}`
+  );
+  cell.textContent = isSubtask ? `↳ ${item.task}` : item.task;
+  return cell;
+};
+
+const createDateCell = (item) => {
+  const cell = createElement("td", "px-4 py-2 whitespace-nowrap");
+  cell.textContent = item.dueDate
+    ? item.dueDate.toLocaleDateString()
+    : "No due date";
+  return cell;
+};
+
+const createStatusCell = (item) => {
+  const cell = createElement("td", "px-4 py-2 status-cell");
+  const badge = createElement("span");
+  updateStatusBadge(badge, item.status);
+  cell.appendChild(badge);
+  return cell;
+};
+
+const createActionCell = (item, row, isSubtask) => {
+  const cell = createElement("td", "px-4 py-2");
+  const container = createElement("div", "flex gap-2");
 
   const buttons = isSubtask
     ? [
         createButton(
           "bg-yellow-500 hover:bg-yellow-600 text-white p-2 rounded-lg",
           ICONS.edit,
-          () => {
-            const cells = { task: row.cells[0], date: row.cells[1] };
-            enterEditMode(row, item, cells, container, true);
-          }
+          () => enterEditMode(row, item, isSubtask)
         ),
-        createButton("complete-btn", "", () => toggleComplete(item, row)),
+        createButton(
+          CLASSES.completeBtn[item.status],
+          item.status === "Completed" ? ICONS.close : ICONS.check,
+          () => toggleComplete(item, row)
+        ),
         createButton(
           "bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg",
           ICONS.delete,
@@ -132,12 +200,13 @@ const createActionButtons = (item, row, isSubtask = false) => {
         createButton(
           "bg-yellow-500 hover:bg-yellow-600 text-white p-2 rounded-lg",
           ICONS.edit,
-          () => {
-            const cells = { task: row.cells[0], date: row.cells[1] };
-            enterEditMode(row, item, cells, container, false);
-          }
+          () => enterEditMode(row, item, isSubtask)
         ),
-        createButton("complete-btn", "", () => toggleComplete(item, row)),
+        createButton(
+          CLASSES.completeBtn[item.status],
+          item.status === "Completed" ? ICONS.close : ICONS.check,
+          () => toggleComplete(item, row)
+        ),
         createButton(
           "bg-red-500 hover:bg-red-600 text-white p-2 rounded-lg",
           ICONS.delete,
@@ -146,30 +215,175 @@ const createActionButtons = (item, row, isSubtask = false) => {
       ];
 
   buttons.forEach((btn) => container.appendChild(btn));
-  updateCompleteBtn(buttons[isSubtask ? 1 : 2], item.status);
-  return container;
+  cell.appendChild(container);
+  return cell;
+};
+
+const createRow = (item, parentId = null) => {
+  const isSubtask = parentId !== null;
+  const key = createRowKey(item.id, parentId);
+
+  if (state.rowCache.has(key)) {
+    return state.rowCache.get(key);
+  }
+
+  const row = createElement(
+    "tr",
+    isSubtask ? "text-white bg-[#6b3ec4]" : "text-white",
+    {
+      "data-id": item.id,
+      "data-type": isSubtask ? "subtask" : "parent",
+      ...(isSubtask && { "data-parentId": parentId }),
+    }
+  );
+
+  row.append(
+    createTaskCell(item, isSubtask),
+    createDateCell(item),
+    createStatusCell(item),
+    createActionCell(item, row, isSubtask)
+  );
+
+  state.rowCache.set(key, row);
+
+  return row;
+};
+
+const updateRow = (row, item, isSubtask = false) => {
+  const cells = row.cells;
+
+  cells[0].textContent = isSubtask ? `↳ ${item.task}` : item.task;
+
+  cells[1].textContent = item.dueDate
+    ? item.dueDate.toLocaleDateString()
+    : "No due date";
+
+  const badge = cells[2].querySelector("span");
+  updateStatusBadge(badge, item.status);
+
+  const completeBtn = cells[3].querySelector(
+    `.${CLASSES.completeBtn.Pending.split(" ")[0]}, .${
+      CLASSES.completeBtn.Completed.split(" ")[0]
+    }`
+  );
+  if (completeBtn) {
+    updateCompleteButton(completeBtn, item.status);
+  }
+};
+
+const renderWithDiff = () => {
+  const filtered = filterTodos();
+  const fragment = document.createDocumentFragment();
+  const newRowKeys = new Set();
+
+  const itemsToRender = [];
+  filtered.forEach((todo) => {
+    itemsToRender.push({ item: todo, parentId: null });
+    if (todo.subtasks?.length) {
+      todo.subtasks.forEach((subtask) => {
+        itemsToRender.push({ item: subtask, parentId: todo.id });
+      });
+    }
+  });
+
+  itemsToRender.forEach(({ item, parentId }) => {
+    newRowKeys.add(createRowKey(item.id, parentId));
+  });
+
+  const existingRows = DOM.tableBody.querySelectorAll(
+    "tr:not([data-placeholder])"
+  );
+  existingRows.forEach((row) => {
+    const id = parseInt(row.dataset.id);
+    const parentId = row.dataset.parentId
+      ? parseInt(row.dataset.parentId)
+      : null;
+    const key = createRowKey(id, parentId);
+
+    if (!newRowKeys.has(key)) {
+      row.remove();
+      state.rowCache.delete(key);
+    }
+  });
+
+  itemsToRender.forEach(({ item, parentId }) => {
+    const key = createRowKey(item.id, parentId);
+    const existingRow = DOM.tableBody.querySelector(
+      `tr[data-id="${item.id}"]${
+        parentId ? `[data-parent-id="${parentId}"]` : '[data-type="parent"]'
+      }`
+    );
+
+    if (existingRow && !existingRow.dataset.editMode) {
+      updateRow(existingRow, item, parentId !== null);
+    } else if (!existingRow) {
+      const row = createRow(item, parentId);
+      fragment.appendChild(row);
+    }
+  });
+
+  if (fragment.childNodes.length > 0) {
+    DOM.tableBody.appendChild(fragment);
+  }
+
+  updateEmptyState();
+  updateLog();
+};
+
+const updateEmptyState = () => {
+  const filtered = filterTodos();
+  const placeholder = DOM.tableBody.querySelector(
+    "tr[data-placeholder='true']"
+  );
+
+  if (placeholder) placeholder.remove();
+
+  if (filtered.length === 0) {
+    let message = "";
+    if (state.searchFilter) {
+      message = `No tasks found for "${state.searchFilter}"`;
+    } else {
+      const messages = {
+        all: "No tasks",
+        Pending: "No pending tasks",
+        Completed: "No completed tasks",
+      };
+      message = messages[state.currentFilter];
+    }
+
+    const emptyRow = createElement("tr", "", { "data-placeholder": "true" });
+    emptyRow.innerHTML = `<td colspan="4" class="px-4 py-4 text-white text-center italic">${message}</td>`;
+    DOM.tableBody.appendChild(emptyRow);
+  }
 };
 
 const toggleComplete = (item, row) => {
   item.status = item.status === "Pending" ? "Completed" : "Pending";
-  const badge = row.querySelector(".status-cell span");
-  const btn = row.querySelector(".complete-btn");
-  updateStatusBadge(badge, item.status);
-  updateCompleteBtn(btn, item.status);
-  saveTodos();
+  updateRow(row, item, row.dataset.type === "subtask");
+  storage.save();
+  updateLog();
 };
 
 const deleteTodo = (todo, row) => {
   if (!confirm(`Are you sure you want to delete the task "${todo.task}"?`))
     return;
-  todos = todos.filter((t) => t.id !== todo.id);
+
+  state.todos = state.todos.filter((t) => t.id !== todo.id);
+
+  state.rowCache.delete(createRowKey(todo.id));
+  todo.subtasks?.forEach((st) => {
+    state.rowCache.delete(createRowKey(st.id, todo.id));
+  });
+
   row.remove();
   DOM.tableBody
     .querySelectorAll(`tr[data-parent-id="${todo.id}"]`)
     .forEach((r) => r.remove());
+
   removeSubtaskForm(todo.id);
-  saveTodos();
-  checkEmpty();
+  storage.save();
+  updateEmptyState();
+  updateLog();
 };
 
 const deleteSubtask = (subtask, row) => {
@@ -177,39 +391,45 @@ const deleteSubtask = (subtask, row) => {
     !confirm(`Are you sure you want to delete the subtask "${subtask.task}"?`)
   )
     return;
+
   const parentId = parseInt(row.dataset.parentId);
-  const parent = todos.find((t) => t.id === parentId);
+  const parent = state.todos.find((t) => t.id === parentId);
+
   if (parent) {
     parent.subtasks = parent.subtasks.filter((st) => st.id !== subtask.id);
-    saveTodos();
+    state.rowCache.delete(createRowKey(subtask.id, parentId));
+    storage.save();
   }
+
   row.remove();
+  updateLog();
 };
 
-const enterEditMode = (row, item, cells, actionContainer, isSubtask) => {
-  if (activeEditRow && activeEditRow !== row) cancelEdit(activeEditRow);
+const enterEditMode = (row, item, isSubtask) => {
+  if (state.activeEditRow && state.activeEditRow !== row) {
+    cancelEdit(state.activeEditRow);
+  }
 
-  activeEditRow = row;
+  state.activeEditRow = row;
   row.dataset.editMode = "true";
 
   const original = { task: item.task, date: item.dueDate };
+  const cells = { task: row.cells[0], date: row.cells[1] };
+  const actionContainer = row.cells[3].querySelector(".flex.gap-2");
 
   cells.task.className = `px-4 py-2 align-middle${isSubtask ? " pl-12" : ""}`;
-  const taskInput = createEl(
+  const taskInput = createElement(
     "input",
     `flex-1 border border-white rounded-lg p-2 px-4 text-white bg-transparent${
       isSubtask ? " ml-8" : ""
     }`,
-    {
-      type: "text",
-      value: item.task,
-    }
+    { type: "text", value: item.task }
   );
   cells.task.innerHTML = "";
   cells.task.appendChild(taskInput);
 
-  const dateWrapper = createEl("div", "relative");
-  const dateInput = createEl(
+  const dateWrapper = createElement("div", "relative");
+  const dateInput = createElement(
     "input",
     "w-full border border-white rounded-lg p-2 px-4 text-white bg-transparent peer",
     {
@@ -218,7 +438,7 @@ const enterEditMode = (row, item, cells, actionContainer, isSubtask) => {
     }
   );
 
-  const dateLabel = createEl(
+  const dateLabel = createElement(
     "label",
     "block md:hidden absolute left-4 top-1/2 -translate-y-1/2 text-gray-300 pointer-events-none transition-all"
   );
@@ -254,7 +474,7 @@ const enterEditMode = (row, item, cells, actionContainer, isSubtask) => {
       if (!saveBtn.disabled) {
         item.task = taskInput.value.trim();
         item.dueDate = dateInput.value ? new Date(dateInput.value) : null;
-        saveTodos();
+        storage.save();
         exitEditMode(row, item, cells, actionContainer, isSubtask);
       }
     }
@@ -296,12 +516,12 @@ const enterEditMode = (row, item, cells, actionContainer, isSubtask) => {
 
 const exitEditMode = (row, item, cells, actionContainer, isSubtask) => {
   delete row.dataset.editMode;
-  activeEditRow = null;
+  state.activeEditRow = null;
 
   cells.task.className = `px-4 py-2 truncate max-w-xs align-middle${
     isSubtask ? " pl-12" : ""
   }`;
-  cells.task.textContent = isSubtask ? "↳ " + item.task : item.task;
+  cells.task.textContent = isSubtask ? `↳ ${item.task}` : item.task;
 
   cells.date.className = "px-4 py-2 whitespace-nowrap";
   cells.date.textContent = item.dueDate
@@ -309,99 +529,61 @@ const exitEditMode = (row, item, cells, actionContainer, isSubtask) => {
     : "No due date";
 
   actionContainer.innerHTML = "";
-  actionContainer.appendChild(createActionButtons(item, row, isSubtask));
+  actionContainer.appendChild(
+    createActionCell(item, row, isSubtask).firstChild
+  );
 };
 
 const cancelEdit = (row) => {
   if (!row.dataset.editMode) return;
+
   const isSubtask = row.dataset.type === "subtask";
   const itemId = parseInt(row.dataset.id);
   let item;
 
   if (isSubtask) {
     const parentId = parseInt(row.dataset.parentId);
-    const parent = todos.find((t) => t.id === parentId);
+    const parent = state.todos.find((t) => t.id === parentId);
     item = parent?.subtasks.find((st) => st.id === itemId);
   } else {
-    item = todos.find((t) => t.id === itemId);
+    item = state.todos.find((t) => t.id === itemId);
   }
 
   if (item) {
     const cells = { task: row.cells[0], date: row.cells[1] };
-    const actionContainer = row.querySelector(".flex.gap-2");
+    const actionContainer = row.cells[3].querySelector(".flex.gap-2");
     exitEditMode(row, item, cells, actionContainer, isSubtask);
   }
 };
 
-const createRow = (item, parentId = null) => {
-  const isSubtask = parentId !== null;
-  const row = createEl(
-    "tr",
-    isSubtask ? "text-white bg-[#6b3ec4]" : "text-white"
-  );
-  row.dataset.id = item.id;
-  row.dataset.type = isSubtask ? "subtask" : "parent";
-  if (isSubtask) row.dataset.parentId = parentId;
-
-  const taskCell = createEl(
-    "td",
-    `px-4 py-2 truncate max-w-xs align-middle${isSubtask ? " pl-12" : ""}`
-  );
-  taskCell.textContent = isSubtask ? "↳ " + item.task : item.task;
-
-  const dateCell = createEl("td", "px-4 py-2 whitespace-nowrap");
-  dateCell.textContent = item.dueDate
-    ? item.dueDate.toLocaleDateString()
-    : "No due date";
-
-  const statusCell = createEl("td", "px-4 py-2 status-cell");
-  const badge = createEl("span");
-  updateStatusBadge(badge, item.status);
-  statusCell.appendChild(badge);
-
-  const actionsCell = createEl("td", "px-4 py-2");
-  actionsCell.appendChild(createActionButtons(item, row, isSubtask));
-
-  row.append(taskCell, dateCell, statusCell, actionsCell);
-  return row;
-};
-
-const addTodoRow = (todo) => {
-  const row = createRow(todo);
-  DOM.tableBody.appendChild(row);
-  if (todo.subtasks?.length) {
-    todo.subtasks.forEach((st) =>
-      DOM.tableBody.appendChild(createRow(st, todo.id))
-    );
-  }
-};
-
 const toggleSubtaskForm = (parentId) => {
-  if (activeEditRow) cancelEdit(activeEditRow);
-  if (activeSubtaskForm && activeSubtaskForm !== parentId)
-    removeSubtaskForm(activeSubtaskForm);
+  if (state.activeEditRow) cancelEdit(state.activeEditRow);
+  if (state.activeSubtaskForm && state.activeSubtaskForm !== parentId) {
+    removeSubtaskForm(state.activeSubtaskForm);
+  }
 
   const existing = DOM.tableBody.querySelector(
     `tr[data-subtask-form="${parentId}"]`
   );
   if (existing) {
     existing.remove();
-    activeSubtaskForm = null;
+    state.activeSubtaskForm = null;
     return;
   }
 
-  const parent = todos.find((t) => t.id === parentId);
+  const parent = state.todos.find((t) => t.id === parentId);
   if (!parent) return;
 
   if (!parent.subtasks) parent.subtasks = [];
-
-  const formRow = createEl("tr", "text-white bg-[#6b3ec4]");
-  formRow.dataset.subtaskForm = parentId;
 
   const truncated =
     parent.task.length > 10
       ? parent.task.substring(0, 10) + "..."
       : parent.task;
+
+  const formRow = createElement("tr", "text-white bg-[#6b3ec4]", {
+    "data-subtaskForm": parentId,
+  });
 
   formRow.innerHTML = `<td colspan="4" class="px-4 py-3">
     <form class="flex flex-col sm:flex-row gap-3 pl-8">
@@ -440,17 +622,20 @@ const toggleSubtaskForm = (parentId) => {
     };
 
     parent.subtasks.push(subtask);
-    saveTodos();
+    storage.save();
 
-    formRow.parentNode.insertBefore(createRow(subtask, parentId), formRow);
+    const newRow = createRow(subtask, parentId);
+    formRow.parentNode.insertBefore(newRow, formRow);
+
     taskInput.value = "";
     dateInput.value = "";
     label.classList.remove("hidden");
+    updateLog();
   };
 
   form.querySelector('button[type="button"]').onclick = () => {
     formRow.remove();
-    activeSubtaskForm = null;
+    state.activeSubtaskForm = null;
   };
 
   const parentRow = DOM.tableBody.querySelector(
@@ -462,7 +647,8 @@ const toggleSubtaskForm = (parentId) => {
   const insertAfter = lastSubtask || parentRow;
   insertAfter.parentNode.insertBefore(formRow, insertAfter.nextSibling);
 
-  activeSubtaskForm = parentId;
+  state.activeSubtaskForm = parentId;
+  taskInput.focus();
 };
 
 const removeSubtaskForm = (parentId) => {
@@ -471,84 +657,11 @@ const removeSubtaskForm = (parentId) => {
   );
   if (form) {
     form.remove();
-    if (activeSubtaskForm === parentId) activeSubtaskForm = null;
+    if (state.activeSubtaskForm === parentId) state.activeSubtaskForm = null;
   }
 };
 
-const renderAll = () => {
-  DOM.tableBody.innerHTML = "";
-  activeSubtaskForm = null;
-  activeEditRow = null;
-
-  const filtered =
-    currentFilter === "all"
-      ? todos
-      : todos.filter((t) => t.status === currentFilter);
-
-  if (searchFilter !== "") {
-    const lowerCaseSearchFilter = searchFilter.toLowerCase();
-    const searchedData = filtered.filter((item) => {
-      return item.task.toLowerCase().includes(lowerCaseSearchFilter);
-    });
-
-    searchedData.forEach(addTodoRow);
-    checkEmpty();
-    updateLog();
-  } else {
-    filtered.forEach(addTodoRow);
-    checkEmpty();
-    updateLog();
-  }
-};
-
-const checkEmpty = () => {
-  const placeholder = DOM.tableBody.querySelector(
-    "tr[data-placeholder='true']"
-  );
-  if (placeholder) placeholder.remove();
-
-  let filtered =
-    currentFilter === "all"
-      ? todos
-      : todos.filter((t) => t.status === currentFilter);
-
-  if (searchFilter) {
-    const lower = searchFilter.toLowerCase();
-    filtered = filtered.filter((t) => t.task.toLowerCase().includes(lower));
-  }
-
-  if (!filtered.length) {
-    let message = "";
-    if (searchFilter) {
-      message = `No tasks found for "${searchFilter}"`;
-    } else {
-      const messages = {
-        all: "No tasks",
-        Pending: "No pending tasks",
-        Completed: "No completed tasks",
-      };
-      message = messages[currentFilter];
-    }
-
-    DOM.tableBody.innerHTML = `<tr data-placeholder="true"><td colspan="4" class="px-4 py-4 text-white text-center italic">${message}</td></tr>`;
-  }
-};
-
-DOM.filterSelect.addEventListener("change", () => {
-  currentFilter = DOM.filterSelect.value;
-  renderAll();
-});
-
-DOM.searchField.addEventListener("input", () => {
-  searchFilter = DOM.searchField.value.trim();
-  renderAll();
-});
-
-DOM.datePicker.addEventListener("input", () =>
-  DOM.dateLabel.classList.toggle("hidden", !!DOM.datePicker.value)
-);
-
-DOM.form.addEventListener("submit", (e) => {
+const handleFormSubmit = (e) => {
   e.preventDefault();
   if (!DOM.todoInput.value.trim()) return;
 
@@ -560,31 +673,49 @@ DOM.form.addEventListener("submit", (e) => {
     subtasks: [],
   };
 
-  todos.push(todo);
-  saveTodos();
-
-  if (currentFilter === "all" || todo.status === currentFilter) {
-    const placeholder = DOM.tableBody.querySelector(
-      "tr[data-placeholder='true']"
-    );
-    if (placeholder) placeholder.remove();
-    addTodoRow(todo);
-  }
+  state.todos.push(todo);
+  storage.save();
+  renderWithDiff();
 
   DOM.todoInput.value = "";
   DOM.dateInput.value = "";
   DOM.dateLabel.classList.remove("hidden");
-});
+};
 
-DOM.deleteAllBtn.addEventListener("click", () => {
+const handleFilterChange = () => {
+  state.currentFilter = DOM.filterSelect.value;
+  renderWithDiff();
+};
+
+const handleSearchInput = () => {
+  state.searchFilter = DOM.searchField.value.trim();
+  renderWithDiff();
+};
+
+const handleDeleteAll = () => {
   if (!confirm("Are you sure you want to delete all tasks?")) return;
-  todos = [];
-  localStorage.removeItem("todos");
-  saveTodos();
-  renderAll();
-});
 
-window.addEventListener("DOMContentLoaded", () => {
-  loadTodos();
-  renderAll();
-});
+  state.todos = [];
+  state.rowCache.clear();
+  storage.clear();
+  storage.save();
+  renderWithDiff();
+};
+
+const handleDatePickerInput = () => {
+  DOM.dateLabel.classList.toggle("hidden", !!DOM.datePicker.value);
+};
+
+const init = () => {
+  state.todos = storage.load();
+
+  DOM.form.addEventListener("submit", handleFormSubmit);
+  DOM.filterSelect.addEventListener("change", handleFilterChange);
+  DOM.searchField.addEventListener("input", handleSearchInput);
+  DOM.deleteAllBtn.addEventListener("click", handleDeleteAll);
+  DOM.datePicker.addEventListener("input", handleDatePickerInput);
+
+  renderWithDiff();
+};
+
+window.addEventListener("DOMContentLoaded", init);
